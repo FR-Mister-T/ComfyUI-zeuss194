@@ -50,14 +50,24 @@ function drawThumb(ctx, img, dx, dy, dw, dh) {
     if (!img._loaded || img._error) return false;
     const iw = img.naturalWidth, ih = img.naturalHeight;
     if (!iw || !ih) return false;
-    const scale = Math.max(dw / iw, dh / ih);
-    const sw = dw / scale, sh = dh / scale;
-    const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+
     ctx.save();
     ctx.beginPath();
     ctx.rect(dx, dy, dw, dh);
     ctx.clip();
-    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+
+    // Blurred cover background — fills letterbox bars
+    const scaleCover = Math.max(dw / iw, dh / ih);
+    const bw = iw * scaleCover, bh = ih * scaleCover;
+    ctx.filter = "blur(1px) brightness(0.6)";
+    ctx.drawImage(img, dx + (dw - bw) / 2, dy + (dh - bh) / 2, bw, bh);
+    ctx.filter = "none";
+
+    // Sharp contain image on top
+    const scaleContain = Math.min(dw / iw, dh / ih);
+    const rw = iw * scaleContain, rh = ih * scaleContain;
+    ctx.drawImage(img, 0, 0, iw, ih, dx + (dw - rw) / 2, dy + (dh - rh) / 2, rw, rh);
+
     ctx.restore();
     return true;
 }
