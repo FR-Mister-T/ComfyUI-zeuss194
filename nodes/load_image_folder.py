@@ -138,6 +138,7 @@ class LoadImageFolderZS(io.ComfyNode):
                 io.Image.Output("image"),
                 io.Mask.Output("mask"),
                 io.Int.Output("count"),
+                io.String.Output("filename", tooltip="Filename of the active image (no extension). Use in SaveImage filename_prefix to preserve source filenames."),
             ],
         )
 
@@ -173,7 +174,8 @@ class LoadImageFolderZS(io.ComfyNode):
             return io.NodeOutput(
                 torch.zeros(1, 64, 64, 3),
                 torch.ones(1, 64, 64),
-                0
+                0,
+                "",
             )
 
         count = len(selected)
@@ -184,7 +186,8 @@ class LoadImageFolderZS(io.ComfyNode):
             paths = selected
 
         images, masks = _load_images_batch(paths)
-        return io.NodeOutput(images, masks, count)
+        filename = Path(paths[0]).stem
+        return io.NodeOutput(images, masks, count, filename)
 
 
 NODE_CLASS_MAPPINGS = {
