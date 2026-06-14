@@ -39,7 +39,7 @@ def _load_images_batch(paths: list[str]):
             img = ImageOps.exif_transpose(Image.open(p)).convert("RGBA")
             arr = np.array(img, dtype=np.float32) / 255.0
             imgs.append(torch.from_numpy(arr[:, :, :3]))
-            masks.append(torch.from_numpy(arr[:, :, 3]))
+            masks.append(1.0 - torch.from_numpy(arr[:, :, 3]))
         except Exception:
             continue
 
