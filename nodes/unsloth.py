@@ -38,13 +38,21 @@ def _root(url: str) -> str:
     return u[:-4] if u.endswith("/api") else u
 
 
-def _login(url: str, password: str) -> str:
-    """Exchange the Unsloth Studio web UI password for a Bearer token."""
+def _login(url: str, password: str, force: bool = False) -> str:
+    """Exchange the Unsloth Studio web UI password for a Bearer token.
+
+    `force=True` skips the cache read (but still refreshes it on success) —
+    used when the caller knows the previously cached token was rejected, or
+    when the user explicitly asked to reconnect. Without this, a stale
+    23h-cached token from before an Unsloth Studio restart would keep being
+    replayed even after re-entering the correct password.
+    """
     root = _root(url)
     now = time.time()
-    cached = _TOKEN_CACHE.get(root)
-    if cached and cached[1] > now + 60:
-        return cached[0]
+    if not force:
+        cached = _TOKEN_CACHE.get(root)
+        if cached and cached[1] > now + 60:
+            return cached[0]
     resp = requests.post(
         f"{root}/api/auth/login",
         json={"username": "unsloth", "password": password},
@@ -61,14 +69,18 @@ def _login(url: str, password: str) -> str:
     return token
 
 
-def _resolve_token(connectivity: dict) -> str:
+def _invalidate_token(url: str) -> None:
+    _TOKEN_CACHE.pop(_root(url), None)
+
+
+def _resolve_token(connectivity: dict, force: bool = False) -> str:
     """Return a ready-to-use Bearer token from api_key or password."""
     api_key = (connectivity.get("api_key") or "").strip()
     if api_key:
         return api_key
     password = (connectivity.get("password") or "").strip()
     if password:
-        return _login(connectivity["url"], password)
+        return _login(connectivity["url"], password, force=force)
     return ""
 
 
@@ -183,6 +195,10 @@ def _extract_text(data: dict, node: str, strip_thinking: bool = True) -> str:
     raise RuntimeError(f"[{node}] Empty response (finish_reason={reason!r}). Enable debug=True.")
 
 
+class _UnslothAuthError(RuntimeError):
+    """Raised when Unsloth Studio rejects the current bearer token (401)."""
+
+
 def _unload_model(url: str, model: str, headers: dict) -> None:
     """Call POST /api/inference/unload to free VRAM after generation.
     Failures are logged but never propagate — the generation already succeeded.
@@ -231,7 +247,7 @@ def _ensure_model_loaded(url: str, model: str, headers: dict, chat_template: str
         raise RuntimeError(f"[Unsloth] Could not reach /api/inference/load: {exc}") from exc
 
     if resp.status_code == 401:
-        raise RuntimeError("[Unsloth] Authentication failed when loading model.")
+        raise _UnslothAuthError("[Unsloth] Authentication failed when loading model.")
 
     if resp.ok:
         status = resp.json().get("status", "")
@@ -283,6 +299,47 @@ def _ensure_model_loaded(url: str, model: str, headers: dict, chat_template: str
     raise RuntimeError(f"[Unsloth] Failed to load {model!r}: {detail}")
 
 
+def _run_chat_completion(connectivity: dict, payload: dict, chat_template: str, timeout: int):
+    """Ensure the model is loaded and POST /v1/chat/completions.
+
+    Retries once with a forced re-login if the token is rejected (401) and a
+    password is available — covers the case where Unsloth Studio was
+    restarted and invalidated sessions while our client-side token cache
+    still held the old (now-stale) bearer token. The retry logs in fresh
+    with just the password, bypassing `api_key` even if one is also set:
+    `_resolve_token` always prefers `api_key`, so if that's the credential
+    that went stale, re-resolving from the same connectivity dict would just
+    hand back the same rejected key instead of actually refreshing anything.
+    Raw api_key-only auth (no password) has nothing to refresh, so those
+    401s propagate immediately.
+    """
+    url = connectivity["url"]
+    model = connectivity["model"]
+
+    def _attempt(creds: dict, force_login: bool):
+        api_key = _resolve_token(creds, force=force_login)
+        headers = _build_headers(api_key)
+        _ensure_model_loaded(url, model, headers, chat_template)
+        resp = _retry(lambda: requests.post(
+            f"{url}/v1/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+        ))
+        if resp.status_code == 401:
+            raise _UnslothAuthError(f"[Unsloth] Authentication failed calling {url}/v1/chat/completions.")
+        return headers, resp
+
+    try:
+        return _attempt(connectivity, force_login=False)
+    except _UnslothAuthError:
+        password = (connectivity.get("password") or "").strip()
+        if not password:
+            raise
+        _invalidate_token(url)
+        return _attempt({"url": url, "password": password}, force_login=True)
+
+
 # ---------------------------------------------------------------------------
 # ComfyUI server route — fetches model lists from Unsloth Studio
 # Returns {local: [...], hub: [...]} where:
@@ -299,7 +356,10 @@ async def _zs_unsloth_get_models(request):
     password = (data.get("password") or "").strip()
     try:
         if not api_key and password:
-            api_key = _login(url, password)
+            # Reconnect means "get me a working session now" — bypass the
+            # cache so a stale token from before a Studio restart can't be
+            # silently replayed.
+            api_key = _login(url, password, force=True)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
         # --- local models (already on disk) ---
@@ -556,7 +616,6 @@ class ZsUnslothGenerate:
         model = connectivity["model"]
         if not model or not model.strip() or model.startswith("──"):
             raise ValueError("[ZsUnslothGenerate] No model selected — pick an actual model from the dropdown (not a section header).")
-        api_key = _resolve_token(connectivity)
         chat_template = connectivity.get("chat_template", "")
         debug = (options or {}).get("debug", False)
         strip_thinking = (options or {}).get("strip_thinking", True)
@@ -589,14 +648,7 @@ class ZsUnslothGenerate:
             print(f"[ZsUnslothGenerate] POST {url}/v1/chat/completions")
             pprint.pprint(safe)
 
-        _ensure_model_loaded(url, model, _build_headers(api_key), chat_template)
-
-        resp = _retry(lambda: requests.post(
-            f"{url}/v1/chat/completions",
-            headers=_build_headers(api_key),
-            json=payload,
-            timeout=180,
-        ))
+        headers, resp = _run_chat_completion(connectivity, payload, chat_template, timeout=180)
 
         data = resp.json()
         if debug:
@@ -609,7 +661,7 @@ class ZsUnslothGenerate:
 
         text = _extract_text(data, "ZsUnslothGenerate", strip_thinking=strip_thinking)
         if unload_after:
-            _unload_model(url, model, _build_headers(api_key))
+            _unload_model(url, model, headers)
         meta = {"connectivity": connectivity, "options": options}
         return (text, json.dumps(data), meta)
 
@@ -674,7 +726,6 @@ class ZsUnslothChat:
         model = connectivity["model"]
         if not model or not model.strip() or model.startswith("──"):
             raise ValueError("[ZsUnslothChat] No model selected — pick an actual model from the dropdown (not a section header).")
-        api_key = _resolve_token(connectivity)
         chat_template = connectivity.get("chat_template", "")
         debug = (options or {}).get("debug", False)
         strip_thinking = (options or {}).get("strip_thinking", True)
@@ -722,14 +773,7 @@ class ZsUnslothChat:
             print(f"[ZsUnslothChat] POST {url}/v1/chat/completions")
             pprint.pprint(safe)
 
-        _ensure_model_loaded(url, model, _build_headers(api_key), chat_template)
-
-        resp = _retry(lambda: requests.post(
-            f"{url}/v1/chat/completions",
-            headers=_build_headers(api_key),
-            json=payload,
-            timeout=180,
-        ))
+        headers, resp = _run_chat_completion(connectivity, payload, chat_template, timeout=180)
 
         data = resp.json()
         if debug:
@@ -743,7 +787,7 @@ class ZsUnslothChat:
         text = _extract_text(data, "ZsUnslothChat", strip_thinking=strip_thinking)
         session.messages.append({"role": "assistant", "content": text})
         if unload_after:
-            _unload_model(url, model, _build_headers(api_key))
+            _unload_model(url, model, headers)
         meta = {"connectivity": connectivity, "options": options}
         return (text, json.dumps(data), meta, session_key)
 
@@ -817,7 +861,6 @@ class ZsUnslothTools:
         model = connectivity["model"]
         if not model or not model.strip() or model.startswith("──"):
             raise ValueError("[ZsUnslothTools] No model selected — pick an actual model from the dropdown (not a section header).")
-        api_key = _resolve_token(connectivity)
         chat_template = connectivity.get("chat_template", "")
         debug = (options or {}).get("debug", False)
         unload_after = (options or {}).get("unload_after_use", False)
@@ -860,14 +903,7 @@ class ZsUnslothTools:
             print(f"[ZsUnslothTools] POST {url}/v1/chat/completions")
             pprint.pprint(safe)
 
-        _ensure_model_loaded(url, model, _build_headers(api_key), chat_template)
-
-        resp = _retry(lambda: requests.post(
-            f"{url}/v1/chat/completions",
-            headers=_build_headers(api_key),
-            json=payload,
-            timeout=300,
-        ))
+        headers, resp = _run_chat_completion(connectivity, payload, chat_template, timeout=300)
 
         data = resp.json()
         if debug:
@@ -880,7 +916,7 @@ class ZsUnslothTools:
 
         text = _extract_text(data, "ZsUnslothTools")
         if unload_after:
-            _unload_model(url, model, _build_headers(api_key))
+            _unload_model(url, model, headers)
         return (text, json.dumps(data))
 
 
