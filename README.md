@@ -141,8 +141,253 @@ Save images to disk with optional per-image caption sidecar files. Forked from K
 
 ---
 
+---
+
+## Ollama nodes
+
+Five nodes that connect ComfyUI to a running [Ollama](https://ollama.com) server.  
+All nodes live under **Zs/Ollama** in the Add Node menu.
+
+### Quick-start
+
+1. Install and start Ollama (`ollama serve`).
+2. Pull a model (`ollama pull llama3.2`).
+3. Drop a **Zs Ollama Connectivity** node, set the URL (default `http://127.0.0.1:11434`), click **🔄 Reconnect** — the model dropdown populates automatically.
+4. Wire it into **Zs Ollama Generate** or **Zs Ollama Chat**, add a prompt, queue.
+
+---
+
+### Zs Ollama Connectivity
+**Output:** `OLLAMA_CONNECTIVITY`
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `url` | `http://127.0.0.1:11434` | Base URL of your Ollama server |
+| `model` | *(dropdown)* | Model to use. Click **🔄 Reconnect** to refresh the list from the server. |
+| `api_key` | *(blank)* | Bearer token for remote Ollama instances with auth. Leave blank for local use. |
+
+The **🔄 Reconnect** button refreshes the model list live. The dropdown updates automatically whenever `url` or `api_key` changes.
+
+---
+
+### Zs Ollama Options
+**Output:** `OLLAMA_OPTIONS`
+
+Optional parameter overrides. Each parameter has an `enable_` toggle — only enabled values are sent to the API.
+
+| Parameter | Default | Range | Description |
+|-----------|---------|-------|-------------|
+| `temperature` | 0.8 | 0–2 | Randomness. Higher = more creative. |
+| `top_p` | 0.9 | 0–1 | Nucleus sampling threshold. |
+| `top_k` | 40 | 0–200 | Limit vocabulary to top-k tokens per step. |
+| `repeat_penalty` | 1.1 | 1–2 | Penalise recently used tokens. 1.0 = off. |
+| `num_predict` | 2048 | 1–32768 | Maximum tokens to generate. |
+| `seed` | random | 0–2³¹ | Fixed seed for reproducible outputs. |
+| `debug` | False | — | Print full request and response to the console. |
+
+---
+
+### Zs Ollama Generate
+Single-shot text generation (no history).
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `system` | STRING | System prompt. |
+| `prompt` | STRING | User message. |
+| `format` | `text` / `json` | `json` forces a valid JSON response. |
+| `connectivity` | OLLAMA_CONNECTIVITY | Server + model. |
+| `options` | OLLAMA_OPTIONS | Parameter overrides (optional). |
+| `images` | IMAGE | Vision input for multimodal models (optional). |
+
+| Output | Description |
+|--------|-------------|
+| `result` | Model's text response. |
+| `json_object` | Raw JSON response from the API. |
+
+---
+
+### Zs Ollama Chat
+Multi-turn conversation with persistent in-memory history.
+
+Same inputs as Generate, plus:
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `history` | *(optional)* | Connect the `history` output of a previous Chat node to continue the conversation. |
+| `reset_session` | False | Clear the conversation history and start fresh. |
+
+| Output | Description |
+|--------|-------------|
+| `result` | Model's reply for this turn. |
+| `json_object` | Raw API response. |
+| `history` | Session key — feed back into `history` input to continue the conversation. |
+
+**Tip:** Loop the `history` output back to `history` input to build a multi-turn conversation across multiple queue runs.
+
+---
+
+---
+
+## Unsloth Studio nodes
+
+Five nodes that connect ComfyUI to a running [Unsloth Studio](https://unsloth.ai) server. Unsloth Studio gives access to GGUF and safetensors LLMs not in the official Ollama library, including vision-language models.  
+All nodes live under **Zs/Unsloth** in the Add Node menu.
+
+### Prerequisites
+
+- Unsloth Studio installed and running (`unsloth-studio` in your terminal).
+- Default address: `http://127.0.0.1:8888`.
+- You need either your Studio **web UI password** or an **API key** (generated in Studio → Settings → API Keys, format `sk-unsloth-…`).
+
+---
+
+### Quick-start
+
+1. Start Unsloth Studio.
+2. Drop a **Zs Unsloth Connectivity** node, set the URL, enter your password or API key.
+3. Click **🔄 Reconnect** — the model dropdown shows four sections (see below).
+4. Select a model. Wire Connectivity into **Zs Unsloth Generate**, add a prompt, queue.
+5. On the first run the node auto-loads the model into VRAM (can take seconds to minutes depending on model size).
+
+---
+
+### Zs Unsloth Connectivity
+**Output:** `UNSLOTH_CONNECTIVITY`
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `url` | `http://127.0.0.1:8888` | Base URL of your Unsloth Studio server. If you copied the URL from the Studio startup log (e.g. `http://127.0.0.1:8888/api`), the trailing `/api` is stripped automatically. |
+| `model` | *(dropdown)* | Model to use. Click **🔄 Reconnect** to refresh. |
+| `password` | *(blank)* | Unsloth Studio web UI password. Used to obtain a Bearer token automatically. |
+| `api_key` | *(blank)* | API key from Studio → Settings → API Keys (`sk-unsloth-…`). Takes priority over password if both are set. |
+| `chat_template` | *(blank)* | Optional Jinja2 chat template override applied at model load time. Leave blank to use the model's built-in template. Changing this triggers a model reload. |
+
+#### Model dropdown sections
+
+| Section | What it contains | Notes |
+|---------|-----------------|-------|
+| `── Local (on disk) ──` | Absolute paths to model directories or GGUF files found on disk | Loads directly from disk, **no network activity**. Prefer these. |
+| `── Hub (downloadable) ──` | Unsloth's curated list of ~40 recommended GGUF models | Downloaded automatically on first use. |
+| `── HF cache (may include non-LLM models) ──` | Everything in your HuggingFace cache | Includes ComfyUI utility models (CLIP, aesthetic scorers, etc.) that Unsloth cannot run — will fail gracefully if selected. |
+| `── Ollama links ⚠ may not work ──` | Models pulled via Ollama and symlinked as GGUFs | Ollama uses non-standard GGUF packaging that can make llama.cpp refuse to load them. Use only as a last resort. |
+
+**Deduplication:** if a model appears both as a local path and as an HF repo ID, the local path entry wins and the HF ID is removed from the list — this prevents Unsloth from triggering a redundant download.
+
+---
+
+### Zs Unsloth Options
+**Output:** `UNSLOTH_OPTIONS`
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `enable_temperature` + `temperature` | off / 0.6 | Sampling temperature. 0.6 is Unsloth's recommended baseline. |
+| `enable_top_p` + `top_p` | off / 0.95 | Nucleus sampling. |
+| `enable_top_k` + `top_k` | off / 20 | Top-k vocabulary limit. |
+| `enable_min_p` + `min_p` | off / 0.05 | Minimum token probability relative to the top token. Unsloth-specific. |
+| `enable_repeat_penalty` + `repeat_penalty` | off / 1.1 | Repetition penalty. 1.0 = disabled. |
+| `enable_max_tokens` + `max_tokens` | off / 2048 | Maximum tokens to generate. |
+| `enable_seed` + `seed` | off / random | Fixed seed for reproducible outputs. |
+| `debug` | False | Print full request payload and raw API response to the ComfyUI console. |
+| `unload_after_use` | False | **Unload the model from VRAM immediately after generation.** The next run reloads automatically. Use this in workflows where diffusion nodes run after the LLM step and need the full VRAM budget. |
+| `strip_thinking` | True | Remove `<think>…</think>` reasoning blocks from the output so only the final answer is returned. Disable to see the full chain of thought. |
+| `thinking_mode` | `default` | `default` — model decides. `enabled` — force reasoning on (`enable_thinking=true`). `disabled` — suppress chain-of-thought. Only affects models that support thinking (QwQ, DeepSeek-R1, Qwen3, etc.). |
+| `reasoning_effort` | `default` | Reasoning budget: `none / low / medium / high / max`. Supported by models with effort-level templates. `default` sends nothing. |
+
+---
+
+### Zs Unsloth Generate
+Single-shot completion — sends one system + user message, returns one response. No conversation history.
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `system` | STRING | System prompt (sets the model's role). |
+| `prompt` | STRING | User message. |
+| `format` | `text` / `json` | `json` instructs the model to reply with valid JSON. |
+| `connectivity` | UNSLOTH_CONNECTIVITY | Server, model, and auth. Required. |
+| `options` | UNSLOTH_OPTIONS | Parameter overrides (optional). |
+| `images` | IMAGE | Vision input for multimodal models (optional). Sent as base64 image_url blocks. |
+
+| Output | Description |
+|--------|-------------|
+| `result` | Model's text response (thinking blocks stripped by default). |
+| `json_object` | Full raw JSON response from the API. |
+| `meta` | Internal metadata (connectivity + options) for debugging. |
+
+**Model auto-load:** on every run the node calls `POST /api/inference/load` first. If the model is already loaded it returns in <1 s. If it needs to load (or download), the node waits up to 10 minutes.
+
+---
+
+### Zs Unsloth Chat
+Multi-turn conversation with persistent in-memory history. Same inputs as Generate, plus:
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `history` | *(optional)* | Connect the `history` output of a previous Chat node to continue the same conversation. |
+| `reset_session` | False | Wipe the conversation history and start a new session. |
+
+| Output | Description |
+|--------|-------------|
+| `result` | Model's reply for this turn. |
+| `json_object` | Raw API response. |
+| `meta` | Metadata. |
+| `history` | Session key — loop back to `history` input for the next turn. |
+
+---
+
+### Zs Unsloth Tools
+Like Generate but activates Unsloth Studio's **server-side tool execution**. The model can run Python, search the web, and read results before composing its response.
+
+> **Requirement:** Unsloth Studio must be running on `localhost`. Tools are disabled when the server is bound to `0.0.0.0`.
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `system` / `prompt` / `format` | — | Same as Generate. |
+| `enable_tools` | True | Master switch for tool execution. |
+| `python` | True | Let the model run Python code and return the output. |
+| `web_search` | True | Let the model search the web and read page content. |
+| `terminal` | False | Let the model run shell commands. **Enable only when you fully trust the model's output.** |
+| `session_id` | `default` | Shared context key for tool state. Reuse the same ID across chained calls to keep Python variables and search results in scope. |
+| `connectivity` | — | Required. |
+| `options` | — | Optional parameter overrides. |
+| `images` | — | Optional vision input. |
+
+| Output | Description |
+|--------|-------------|
+| `result` | Final text response (after any tool calls). |
+| `json_object` | Full response including tool call/result blocks. |
+
+---
+
+### Auth reference
+
+| Scenario | What to fill in |
+|----------|----------------|
+| Local Studio, no auth configured | Leave both `password` and `api_key` blank. |
+| Studio with web UI password | Enter the password in `password`. A JWT token is obtained automatically and cached for ~23 hours. |
+| Studio with API key | Generate a key in Studio → Settings → API Keys, paste it in `api_key`. Takes priority over password. |
+| Remote Studio | Set `url` to the remote address, use `api_key` for auth. |
+
+---
+
+### Troubleshooting
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `Value not in list: model '…' not in ['']` | Saved workflow loaded before JS fetched the model list. | Fixed automatically — just queue the workflow, it will validate correctly. |
+| `Authentication failed` | Wrong password or expired API key. | Re-enter credentials and click **🔄 Reconnect**. |
+| `No model loaded. Call POST /inference/load first.` | Old Unsloth Studio version or model load failed silently. | Should never appear with current nodes — auto-load is called before every generation. If it does, check Unsloth Studio logs. |
+| `Failed to load model: This model is not supported yet.` | Model architecture not supported by Unsloth (common for non-GGUF models). | Use a GGUF version of the model from HuggingFace instead of a safetensors HF repo ID. |
+| `Some Ollama models do not work with llama.cpp.` | Ollama's GGUF blob uses non-standard packaging. | Download the GGUF directly from HuggingFace rather than pulling it via `ollama pull`. |
+| `Timeout waiting for 'loaded' response (no activity for 300s)` | Unsloth Studio's internal orchestrator IPC timeout. Happens with large safetensors models that don't send heartbeats while loading. | The node now checks if the model actually loaded and proceeds if it did. If not, load the model from the Unsloth Studio web UI first, then re-run the node — it will detect `already_loaded` instantly. |
+| Output contains `<think>…</think>` blocks | Model is a reasoning model outputting its chain of thought. | Enable `strip_thinking` in Options (on by default). |
+| VRAM not freed after generation | Model stays loaded by default for fast re-use. | Enable `unload_after_use` in Options. |
+
+---
+
 ## Requirements
 
 - ComfyUI with V3 node API support (`comfy_api.latest`)
-- Python packages: `Pillow`, `numpy`, `torch` (all standard ComfyUI dependencies)
+- Python packages: `Pillow`, `numpy`, `torch`, `requests` (all standard ComfyUI dependencies)
 - Optional: [comfyui-custom-scripts](https://github.com/pythongosssss/ComfyUI-Custom-Scripts) — if installed, the Load Text node will share its `text_file_dirs.json` directory configuration.
+- For Ollama nodes: [Ollama](https://ollama.com) installed and running.
+- For Unsloth nodes: [Unsloth Studio](https://unsloth.ai) installed and running.
