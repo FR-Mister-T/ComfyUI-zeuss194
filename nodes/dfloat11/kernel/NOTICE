@@ -1,0 +1,4 @@
+decode_hip.cu is taken unmodified from VX1D/DFloat11-ROCM (https://github.com/VX1D/DFloat11-ROCM),
+which is based on decode.cu by Tianyi Zhang (LeanModels/DFloat11). Licensed under the Apache
+License 2.0 (see LICENSE-Apache-2.0 in this directory). hip_backend.py and the LUT builder in
+codec.py are ports of the same projects' code, modified as described in their docstrings.

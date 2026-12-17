@@ -382,6 +382,56 @@ Like Generate but activates Unsloth Studio's **server-side tool execution**. The
 | Output contains `<think>…</think>` blocks | Model is a reasoning model outputting its chain of thought. | Enable `strip_thinking` in Options (on by default). |
 | VRAM not freed after generation | Model stays loaded by default for fast re-use. | Enable `unload_after_use` in Options. |
 
+## DFloat11 nodes (ROCm)
+
+[DFloat11](https://github.com/LeanModels/DFloat11) compresses BF16 weights **losslessly** to about 70% of their size. It Huffman-codes the 8 exponent bits and keeps the sign and mantissa as they are. Weights are decoded on the GPU one transformer block at a time, just before that block runs, so outputs are **bit-identical** to the BF16 model.
+
+These nodes are a self-contained ROCm implementation. They need no cupy, no pip `dfloat11` and no CUDA. The decode kernel (`kernel/decode_hip.cu`, from [VX1D/DFloat11-ROCM](https://github.com/VX1D/DFloat11-ROCM), Apache-2.0) is compiled at runtime with HIPRTC for the GPU's `gfx` arch. It is cached in `nodes/dfloat11/.cache/` and launched through the same `libamdhip64` that PyTorch uses.
+
+### DFloat11 Loader (ZS, ROCm)
+
+| Input | Description |
+|-------|-------------|
+| `model_name` | A DF11 `.safetensors` file in `models/diffusion_models`. Only DF11 files are listed (detected from the header). |
+| `decode_ahead` | Decodes the next block on a second HIP stream while the current one computes. Costs one extra block-sized BF16 buffer (416 MB on Qwen 2.1). It measured no gain on the 7600 XT, so it is **off** by default. |
+
+Output: `MODEL`, usable like any `UNETLoader` output.
+
+- **Formats:**
+  - ComfyUI-native DF11 files, for example those at [huggingface.co/mingyi456](https://huggingface.co/mingyi456): Qwen-Image 2.1, Fibo 2.0 and Anima. Krea 2 is detected but does not fit in 16 GB.
+  - Files made by the compressor below. These carry their exact layout in `__metadata__`, so any architecture ComfyUI can detect will load.
+- **LoRA:** standard `LoraLoader` / `LoraLoaderModelOnly` / LoRA stacks work. Each LoRA is merged into the freshly decoded weight on every step. `lora_mode` picks how:
+  - `fast` (default): an in-place replay of ComfyUI's own LoRA math, so output is **bit-identical** to BF16+LoRA.
+  - `fastest`: one fused `addmm` per layer (fp32 accumulate, single rounding). Same quality, but not bit-identical.
+  - `exact`: ComfyUI's generic per-forward patch path. DoRA, LoKr, LoHa and LoCon always use it.
+- **Not supported:** hooked or scheduled LoRAs (`Create Hook LoRA` and similar). DF11 weights never sit in memory as plain tensors.
+- **Memory:** the whole compressed model is kept in VRAM, plus one or two decode buffers the size of the largest block. When ComfyUI needs room, the model is unloaded entirely; there is no partial offload.
+
+### DFloat11 Compress (ZS)
+
+Compresses a BF16 model in `models/diffusion_models` into `<name>-DF11.safetensors` next to it.
+- Encoding is CPU-only and runs in a subprocess with `workers` parallel processes (vectorised NumPy, about 15 M params/s per worker).
+- `verify` decodes every block on the GPU and checks it bit-for-bit against the source. ComfyUI's loaded models are unloaded first.
+
+The same tool runs standalone, which is the better choice for big models because it runs outside ComfyUI's memory cgroup:
+
+```bash
+venv_py313/bin/python custom_nodes/ComfyUI-zeuss194/nodes/dfloat11/tools/df11_compress.py \
+    models/diffusion_models/anima-base-v1.0.safetensors --workers 6 --verify
+```
+
+Anima 2B: 4.18 GB → 2.89 GB in 103 s (6 workers, 10.7 GB peak RAM), 36/36 blocks bit-exact.
+
+### Measured on RX 7600 XT (gfx1102)
+
+| | BF16 | DF11 |
+|---|---|---|
+| Anima forward (768 px latent) | 516 ms, 4.32 GiB peak | 554 ms, 3.23 GiB peak, output bit-identical |
+| Anima 1024², cfg 4, 20 steps (KSampler, dynamic VRAM) | 51.3 s | 52.3 s |
+| … + LoRA (Character Sheet) | 51.3 s | `fast` 53.7 s (bit-identical) · `fastest` 53.4 s · `exact` 54.2 s |
+| Qwen-Image 2.1, 1024², cfg 1, 10 steps (vs `qwen_image_2.1_int8_convrot`) | int8: 2.45 s/it, 7.3 GB | DF11: 2.73 s/it (+12%), 10.1 GB loaded incl. buffers, 11.6 GiB whole-GPU peak; lossless BF16 instead of int8 |
+| Decode throughput | – | ~95 GB/s of BF16 output (4.5 ms per Qwen-Image 2.1 block) |
+
 ---
 
 ## Requirements
@@ -391,3 +441,4 @@ Like Generate but activates Unsloth Studio's **server-side tool execution**. The
 - Optional: [comfyui-custom-scripts](https://github.com/pythongosssss/ComfyUI-Custom-Scripts) — if installed, the Load Text node will share its `text_file_dirs.json` directory configuration.
 - For Ollama nodes: [Ollama](https://ollama.com) installed and running.
 - For Unsloth nodes: [Unsloth Studio](https://unsloth.ai) installed and running.
+- For DFloat11 nodes: a ROCm build of PyTorch (HIP runtime + `libhiprtc` from the `_rocm_sdk_core` wheel or `ROCM_PATH`).
