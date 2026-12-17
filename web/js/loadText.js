@@ -231,8 +231,8 @@ app.registerExtension({
                     orig?.call(editToggle, value);
                     if (value) {
                         showWidget(this, editValueWidget);
-                        // pre-populate with current file content
-                        if (editValueWidget) {
+                        // pre-populate with current file content, but don't clobber existing edits
+                        if (editValueWidget && !editValueWidget.value) {
                             editValueWidget.value = await fetchPreview(getPreviewArgs());
                         }
                     } else {
