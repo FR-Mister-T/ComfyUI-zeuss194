@@ -432,6 +432,29 @@ Anima 2B: 4.18 GB → 2.89 GB in 103 s (6 workers, 10.7 GB peak RAM), 36/36 bloc
 | Qwen-Image 2.1, 1024², cfg 1, 10 steps (vs `qwen_image_2.1_int8_convrot`) | int8: 2.45 s/it, 7.3 GB | DF11: 2.73 s/it (+12%), 10.1 GB loaded incl. buffers, 11.6 GiB whole-GPU peak; lossless BF16 instead of int8 |
 | Decode throughput | – | ~95 GB/s of BF16 output (4.5 ms per Qwen-Image 2.1 block) |
 
+## Qwen Image 2.1 Reference Strength (ZS)
+
+Raises or lowers how much the generated image attends to one reference image in Qwen Image 2.1 edits. Use it when a long prompt (for example a Prompt Enhancer rewrite) washes out the reference's art style.
+
+```text
+Load Diffusion Model -> LoRA loaders (optional) -> Reference Strength (ZS) -> KSampler
+```
+
+| Input | Default | Description |
+|-------|--------:|-------------|
+| `model` | — | A native Qwen Image 2.1 `MODEL`. |
+| `reference_index` | `1` | 1-based order of the reference images on `Text Encode Qwen Image 2.1` (empty inputs are skipped). Chain several nodes for several references. |
+| `strength` | `3.0` | `1` = native. Above 1 raises the reference's attention odds, below 1 lowers them, `0` blocks direct attention to its latent tokens. |
+
+- **How it works:** adds `log(strength)` to the target-query → reference-key attention scores before softmax. Text and reference queries are untouched, so the native prefix K/V cache keeps working.
+- **Measured on the RX 7600 XT (2026-11-29, 517-word prompt, 1760×1312, refs at native size):**
+  - No speed cost: 32.6–34 s/it with or without the node.
+  - `3` on the style reference restored the faded style (line weight, face, hair, clothing texture) and still kept the prompt's layout.
+  - `4.5`+ starts copying reference details (accessories, the exact face angle), and `6` added line artifacts.
+  - Boost only the style reference, not every reference.
+- **Conflicts:** Untwisting RoPE (it extends the reference keys, so the node raises an error).
+- **Credit:** adapted from `QwenImage21ReferenceStrength` in [ComfyUI-qwen_img_2_1_enhancer](https://github.com/AugmentedRealityCat/ComfyUI-qwen_img_2_1_enhancer) by capitan01R (MIT). The attention logic is unchanged. Its own node id and wrapper key let it load next to the original pack.
+
 ---
 
 ## Requirements
